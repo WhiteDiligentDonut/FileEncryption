@@ -1,16 +1,26 @@
 """
+watch_folder.py
+
 Überwacht smbshare/input.
 
-Neue XML-Dateien werden automatisch:
+Sobald eine neue XML-Datei erkannt wird:
 
-1. Signiert
-2. Verschlüsselt
-3. Im Output abgelegt
+1. SHA256 Hash berechnen
+2. Datei signieren
+3. Datei verschlüsseln
+4. Signatur im Output speichern
+5. Verschlüsselte Datei im Output speichern
+6. Verschlüsselte Datei auf FTP hochladen
+
+Author: Raymond Lab
 """
 
 from pathlib import Path
+import hashlib
 import os
 import time
+
+from ftplib import FTP
 
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
@@ -26,56 +36,115 @@ from cryptography.hazmat.primitives.ciphers import (
     modes
 )
 
+# --------------------------------------------------
+# Konfiguration
+# --------------------------------------------------
+
 ROOT = Path(__file__).resolve().parent.parent
 
 INPUT_FOLDER = ROOT / "smbshare" / "input"
 OUTPUT_FOLDER = ROOT / "smbshare" / "output"
 
-PRIVATE_KEY = ROOT / "keys" / "private" / "private.pem"
-PUBLIC_KEY = ROOT / "keys" / "public" / "public.pem"
+PRIVATE_KEY_FILE = (
+    ROOT
+    / "keys"
+    / "private"
+    / "private.pem"
+)
 
+PUBLIC_KEY_FILE = (
+    ROOT
+    / "keys"
+    / "public"
+    / "public.pem"
+)
+
+FTP_HOST = "ftp.dlptest.com"
+FTP_USER = "dlpuser"
+FTP_PASSWORD = "xc8IycnK7MvzRBWRR7272j1lr"
+
+# Bereits verarbeitete Dateien
+processed_files = set()
+
+# --------------------------------------------------
+# SHA256
+# --------------------------------------------------
+
+def calculate_hash(file_path):
+
+    with open(file_path, "rb") as file:
+
+        file_hash = hashlib.sha256(
+            file.read()
+        ).hexdigest()
+
+    return file_hash
+
+# --------------------------------------------------
+# Signieren
+# --------------------------------------------------
 
 def sign_file(file_path):
 
-    with open(PRIVATE_KEY, "rb") as f:
-        private_key = serialization.load_pem_private_key(
-            f.read(),
-            password=None
+    with open(PRIVATE_KEY_FILE, "rb") as file:
+
+        private_key = (
+            serialization.load_pem_private_key(
+                file.read(),
+                password=None
+            )
         )
 
-    with open(file_path, "rb") as f:
-        data = f.read()
+    with open(file_path, "rb") as file:
+
+        data = file.read()
 
     signature = private_key.sign(
         data,
         padding.PSS(
-            mgf=padding.MGF1(hashes.SHA256()),
+            mgf=padding.MGF1(
+                hashes.SHA256()
+            ),
             salt_length=padding.PSS.MAX_LENGTH
         ),
         hashes.SHA256()
     )
 
-    output_file = (
-        OUTPUT_FOLDER / f"{file_path.name}.sig"
+    signature_file = (
+        OUTPUT_FOLDER
+        / f"{file_path.name}.sig"
     )
 
-    with open(output_file, "wb") as f:
-        f.write(signature)
+    with open(signature_file, "wb") as file:
 
-    print(f"[SIGN] {output_file.name}")
+        file.write(signature)
 
+    print(
+        f"[SIGN] {signature_file.name}"
+    )
+
+    return signature_file
+
+# --------------------------------------------------
+# Verschlüsseln
+# --------------------------------------------------
 
 def encrypt_file(file_path):
 
-    with open(PUBLIC_KEY, "rb") as f:
-        public_key = serialization.load_pem_public_key(
-            f.read()
+    with open(PUBLIC_KEY_FILE, "rb") as file:
+
+        public_key = (
+            serialization.load_pem_public_key(
+                file.read()
+            )
         )
 
-    with open(file_path, "rb") as f:
-        plaintext = f.read()
+    with open(file_path, "rb") as file:
+
+        plaintext = file.read()
 
     aes_key = os.urandom(32)
+
     iv = os.urandom(16)
 
     cipher = Cipher(
@@ -85,9 +154,12 @@ def encrypt_file(file_path):
 
     encryptor = cipher.encryptor()
 
-    ciphertext = encryptor.update(
-        plaintext
-    ) + encryptor.finalize()
+    ciphertext = (
+        encryptor.update(
+            plaintext
+        )
+        + encryptor.finalize()
+    )
 
     encrypted_key = public_key.encrypt(
         aes_key,
@@ -100,41 +172,152 @@ def encrypt_file(file_path):
         )
     )
 
-    output_file = (
-        OUTPUT_FOLDER / f"{file_path.name}.enc"
+    encrypted_file = (
+        OUTPUT_FOLDER
+        / f"{file_path.name}.enc"
     )
 
-    with open(output_file, "wb") as f:
+    with open(
+        encrypted_file,
+        "wb"
+    ) as file:
 
-        f.write(len(encrypted_key).to_bytes(4))
-        f.write(encrypted_key)
-        f.write(iv)
-        f.write(ciphertext)
+        file.write(
+            len(encrypted_key).to_bytes(4)
+        )
 
-    print(f"[ENC]  {output_file.name}")
+        file.write(encrypted_key)
 
+        file.write(iv)
 
-class FileHandler(FileSystemEventHandler):
+        file.write(ciphertext)
 
-    def on_created(self, event):
+    print(
+        f"[ENC]  {encrypted_file.name}"
+    )
+
+    return encrypted_file
+
+# --------------------------------------------------
+# FTP Upload
+# --------------------------------------------------
+
+def upload_ftp(file_path):
+
+    try:
+
+        print(
+            f"[FTP] Connecting {FTP_HOST}"
+        )
+
+        ftp = FTP(FTP_HOST)
+
+        ftp.login(
+            FTP_USER,
+            FTP_PASSWORD
+        )
+
+        with open(
+            file_path,
+            "rb"
+        ) as file:
+
+            ftp.storbinary(
+                f"STOR {file_path.name}",
+                file
+            )
+
+        ftp.quit()
+
+        print(
+            f"[FTP] Uploaded {file_path.name}"
+        )
+
+    except Exception as ex:
+
+        print(
+            f"[FTP ERROR] {ex}"
+        )
+
+# --------------------------------------------------
+# Datei verarbeiten
+# --------------------------------------------------
+
+def process_file(file_path):
+
+    print(
+        f"[NEW]  {file_path.name}"
+    )
+
+    file_hash = calculate_hash(
+        file_path
+    )
+
+    print(
+        f"[HASH] {file_hash}"
+    )
+
+    sign_file(file_path)
+
+    encrypted_file = encrypt_file(
+        file_path
+    )
+
+    upload_ftp(
+        encrypted_file
+    )
+
+    print(
+        f"[DONE] {file_path.name}"
+    )
+    print()
+
+# --------------------------------------------------
+# Folder Watcher
+# --------------------------------------------------
+
+class FileHandler(
+    FileSystemEventHandler
+):
+
+    def on_created(
+        self,
+        event
+    ):
 
         if event.is_directory:
             return
 
-        file_path = Path(event.src_path)
+        file_path = Path(
+            event.src_path
+        )
 
-        if file_path.suffix.lower() != ".xml":
+        if (
+            file_path.suffix.lower()
+            != ".xml"
+        ):
             return
 
-        print(f"[NEW] {file_path.name}")
+        if (
+            file_path.name
+            in processed_files
+        ):
+            return
 
+        processed_files.add(
+            file_path.name
+        )
+
+        # Warten bis Datei vollständig geschrieben wurde
         time.sleep(2)
 
-        sign_file(file_path)
-        encrypt_file(file_path)
+        process_file(
+            file_path
+        )
 
-        print(f"[DONE] {file_path.name}")
-
+# --------------------------------------------------
+# Start
+# --------------------------------------------------
 
 observer = Observer()
 
@@ -146,13 +329,26 @@ observer.schedule(
 
 observer.start()
 
-print(f"Watching: {INPUT_FOLDER}")
+print()
+print("===================================")
+print(" SMB Share Watcher gestartet")
+print("===================================")
+print(
+    f"Input : {INPUT_FOLDER}"
+)
+print(
+    f"Output: {OUTPUT_FOLDER}"
+)
+print()
 
 try:
+
     while True:
+
         time.sleep(1)
 
 except KeyboardInterrupt:
+
     observer.stop()
 
 observer.join()
