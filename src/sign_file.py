@@ -1,36 +1,41 @@
 """
-Create a digital signature for the input file using an RSA private key.
+Signiert eine Testdatei.
 
-Anyone with the matching public key can verify the signature. A successful
-verification confirms that the signed bytes have not changed since signing
-and that the signer had access to the corresponding private key.
+Verwendet:
+- Private Key
 
-The signature is written to output/payment_001.sig. Run this script from the
-src directory.
+Ergebnis:
+- smbshare/output/payment_001.xml.sig
 """
 
-# hashes supplies SHA-256, the digest algorithm used as part of the signature.
+from pathlib import Path
+
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
+ROOT = Path(__file__).resolve().parent.parent
 
-# Load the private signing key from its PEM-encoded file. This key must be
-# kept secret because anyone possessing it can create signatures as its owner.
-with open("../keys/private/private.pem", "rb") as f:
+PRIVATE_KEY = ROOT / "keys" / "private" / "private.pem"
+
+INPUT_FILE = ROOT / "testfiles" / "payment_001.xml"
+
+SIGNATURE_FILE = (
+    ROOT
+    / "smbshare"
+    / "output"
+    / "payment_001.xml.sig"
+)
+
+with open(PRIVATE_KEY, "rb") as f:
     private_key = serialization.load_pem_private_key(
         f.read(),
         password=None
     )
 
-# Read the exact bytes that will be authenticated. Verification must use the
-# same bytes; even a one-byte change will make the signature invalid.
-with open("../input/payment_001.xml", "rb") as f:
+with open(INPUT_FILE, "rb") as f:
     data = f.read()
 
-# Sign the data with RSA-PSS and SHA-256. PSS is the recommended randomized
-# padding scheme for new RSA signatures; the verifier must use matching
-# parameters.
 signature = private_key.sign(
     data,
     padding.PSS(
@@ -40,9 +45,7 @@ signature = private_key.sign(
     hashes.SHA256()
 )
 
-# Store the signature bytes separately from the input file so the receiver
-# can provide both the original data and its signature for verification.
-with open("../output/payment_001.sig", "wb") as f:
+with open(SIGNATURE_FILE, "wb") as f:
     f.write(signature)
 
 print("File signed")

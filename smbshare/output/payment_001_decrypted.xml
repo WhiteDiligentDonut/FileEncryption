@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<payment>
+  <vendor>Test Supplier GmbH</vendor>
+  <iban>DE001234567890</iban>
+  <amount>1000.00</amount>
+</payment>
